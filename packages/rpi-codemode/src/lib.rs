@@ -271,7 +271,25 @@ extern "C" fn destroy(handle: StepHandle) {
 fn schema() -> rpi_plugin_sdk::StableToolSchema {
     rpi_plugin_sdk::StableToolSchema {
         name: StbString::from_string("codemode".into()),
-        description: StbString::from_string("Run async JavaScript to batch independent tool calls or filter large results before they reach context. Use await tools.name(args) or tools.call(name,args); Promise.all runs up to 8 calls at once (128 per tree). Use exact catalog names from tools.list() or action=list, not provider aliases. Return compact JSON (1 MiB max); reserve top-level content for native output; avoid logging full results (print/console: 256 entries, 64 KiB total). Fresh JS, 32 MiB heap; never use /regex/, RegExp or regex-backed string methods (even replace/split); no direct filesystem/network/process. Host approvals apply; cancellation/errors do not undo effects or retry. tools.result(r) forwards one exact native result (use error.result for caught tool errors) (cannot mix with emit or returned content); tools.emit(r, indices?) forwards selected text/images alongside a summary. Returning a result with content also selects it. Results over 1 MiB are lazy read-only receipts (16 retained, 64 MiB per tree); field access materializes them. Forward without reading; tools.release(r) frees unselected receipts. Native output: 128 blocks, 32 MiB; generated inline output: 1 MiB. Use tools.call for a tool named release.".into()),
+        description: StbString::from_string(concat!(
+            "Batch independent tool calls or filter large results in async JS. ",
+            "Use await tools.name(args) or await tools.call(name,args) with exact names from tools.list() or action=list. ",
+            "Use Promise.all for batches of up to 8. A ninth active call fails the program. ",
+            "128 calls per tree. Return compact JSON (1 MiB max). Top-level content selects native output. ",
+            "print and console share 256 entries and 64 KiB of UTF-8 text. ",
+            "Exceeding either limit fails the program. Fresh JS, 32 MiB heap. ",
+            "No RegExp, regex literals or implicit regex (match/search/matchAll). ",
+            "Plain string replace/split work. No direct filesystem/network/process. Host approvals apply. ",
+            "Errors/cancellation never roll back or retry calls. ",
+            "tools.result(r) forwards one exact native result (error.result for caught tool errors). ",
+            "Do not mix it with emit or returned content. ",
+            "tools.emit(r, indices?) forwards selected text/images alongside a summary. ",
+            "Results over 1 MiB are lazy read-only receipts (16 retained, 64 MiB per tree). ",
+            "Field access loads the whole receipt. Forward without reading. ",
+            "tools.release(r) frees unselected receipts. ",
+            "Native output up to 128 blocks/32 MiB, inline up to 1 MiB. ",
+            "Use tools.call for a tool named release.",
+        ).into()),
         parameters: StbString::from_string(json!({
             "type":"object", "x-rpi-execution-mode":"sequential", "x-rpi-result-envelope":1, "properties": {
                 "action":{"type":"string","enum":["list","execute"],"default":"execute","description":"execute (default) runs code; list pages the effective invocation catalog without running code. Follow nextOffset until null."},
