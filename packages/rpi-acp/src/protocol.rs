@@ -54,6 +54,9 @@ mod protocol_response_progress_tests;
 #[path = "protocol_shutdown_cleanup_tests.rs"]
 mod protocol_shutdown_cleanup_tests;
 #[cfg(test)]
+#[path = "protocol_steer_dispatch_tests.rs"]
+mod protocol_steer_dispatch_tests;
+#[cfg(test)]
 #[path = "protocol_tool_program_tests.rs"]
 mod protocol_tool_program_tests;
 #[path = "tool_program_live.rs"]
@@ -1822,6 +1825,29 @@ where
                 }
                 if let Some(id) = id {
                     writer.respond(&id, json!({})).await;
+                }
+            }
+            // Extension method: put a message into the running prompt turn
+            // (rpi's steer lane). Refused when no prompt turn is running.
+            (Some(id), "_rpi/steer") => {
+                let prompt = match prompt_params(&params) {
+                    Ok(prompt) => prompt,
+                    Err(error) => {
+                        writer.respond_error(&id, -32602, &error).await;
+                        continue;
+                    }
+                };
+                let session_id = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let session = sessions.lock().await.get(session_id).cloned();
+                match session {
+                    Some(session) => match session.steer(&prompt).await {
+                        Ok(()) => writer.respond(&id, json!({})).await,
+                        Err(error) => writer.respond_error(&id, -32603, &error).await,
+                    },
+                    None => writer.respond_error(&id, -32602, "unknown sessionId").await,
                 }
             }
             (id, "session/cancel") => {

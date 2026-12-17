@@ -348,6 +348,27 @@ impl Session {
         self.rpc.abort_run().await
     }
 
+    /// Inject a message into the prompt turn that is running (`_rpi/steer`): rpi's steer lane delivers it
+    /// at the turn's next step, and the turn ends once. Refused when no turn is running, so the client can
+    /// send an ordinary prompt instead. `requireActive` makes rpi refuse it too if the turn ended in the
+    /// meantime, rather than start a new run from the message.
+    pub(crate) async fn steer(&self, blocks: &[ContentBlock]) -> Result<(), String> {
+        if blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }))
+            || compact_instructions(blocks).is_some()
+        {
+            return Err("only plain text can steer a running turn".into());
+        }
+        let message = prompt_text(blocks);
+        if message.is_empty() {
+            return Err("steer message is empty".into());
+        }
+        self.rpc
+            .notify(json!({"type":"prompt","message":message,"streamingBehavior":"steer","requireActive":true}))
+            .await
+    }
+
     /// Called under the native run lease when a prompt is acknowledged. Keep
     /// the first usable title for retry if the sidecar cannot yet be written.
     fn record_first_prompt_title(&self, blocks: &[ContentBlock]) -> Option<String> {
@@ -1303,6 +1324,7 @@ mod tests {
     include!("session_three_capability_tests.rs");
     include!("session_compact_lifecycle_tests.rs");
     include!("tool_name_tests.rs");
+    include!("session_steer_tests.rs");
 
     #[test]
     fn bypass_reaches_children_and_overrides_environment_activation() {
