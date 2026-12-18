@@ -244,7 +244,7 @@ fn a_stale_same_message_update_after_message_end_keeps_the_fallback() {
         "message":{"role":"assistant","content":[{"type":"text","text":"前半"}]}});
     assert!(projection.event(&id(stale)).unwrap().is_empty());
     let update = projection.settle(None, true).unwrap().unwrap();
-    assert_eq!(update, json!({"kind":"text","text":"Saved verdict","replaceText":true}));
+    assert_eq!(update, json!({"kind":"text","text":"Saved verdict","replaceText":true,"messageId":"m1"}));
     assert!(projection.settle(None, true).unwrap().is_none());
 }
 
