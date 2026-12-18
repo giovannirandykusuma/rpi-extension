@@ -17,7 +17,7 @@ fn steer_session(ready: Value) -> (Arc<Session>, tokio::io::Lines<BufReader<toki
 }
 
 fn streaming_ready() -> Value {
-    json!({"semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1"}})
+    json!({"semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1","promptRequireActive":"v1"}})
 }
 
 fn text(text: &str) -> Vec<ContentBlock> {
@@ -35,13 +35,21 @@ async fn steer_during_a_running_turn_reaches_the_steer_lane_once() {
     let (session, mut commands) = steer_session(streaming_ready());
     let _run = session.rpc.begin_prompt("work".into()).await.unwrap();
     assert_eq!(read_json(&mut commands).await["type"], "prompt");
-    session.steer(&text("add BANANA")).await.unwrap();
-    let command = read_json(&mut commands).await;
+    let blocks = text("add BANANA");
+    let mut steer = Box::pin(session.steer(&blocks));
+    let command = tokio::select! {
+        command = read_json(&mut commands) => command,
+        result = &mut steer => panic!("steer replied before host acknowledgement: {result:?}"),
+    };
     assert_eq!(command["type"], "prompt");
     assert_eq!(command["message"], "add BANANA");
     assert_eq!(command["streamingBehavior"], "steer");
-    // rpi refuses the steer, rather than starting a run, if the turn ended in the meantime.
     assert_eq!(command["requireActive"], true);
+    session.events.as_ref().unwrap().send(json!({
+        "type":"response","id":command["id"],"success":true,
+        "data":{"accepted":true,"disposition":"queued","queue":"steer"}
+    })).unwrap();
+    steer.await.unwrap();
     nothing_sent(&mut commands).await;
 }
 
@@ -76,14 +84,36 @@ async fn steer_that_cannot_be_plain_text_is_refused() {
     assert_eq!(read_json(&mut commands).await["type"], "prompt");
     assert!(session.steer(&text("/compact")).await.is_err());
     assert!(session.steer(&text("")).await.is_err());
+    assert!(session.steer(&text(" ")).await.is_err());
+    let link = vec![ContentBlock::ResourceLink { name: None, uri: "file:///note".into() }];
+    assert!(session.steer(&link).await.is_err());
     let image = vec![ContentBlock::Image { data: "AA==".into(), mime_type: "image/png".into(), uri: None }];
     assert!(session.steer(&image).await.is_err());
     nothing_sent(&mut commands).await;
 }
 
 #[tokio::test]
-async fn steer_is_refused_when_native_has_no_streaming_prompt_support() {
-    let (session, mut commands) = steer_session(json!({"semantics":{"executionLifecycle":"correlated-v1"}}));
-    assert!(session.steer(&text("hi")).await.unwrap_err().contains("streamingBehavior"));
+async fn steer_is_refused_when_native_cannot_enforce_active_only() {
+    let (session, mut commands) = steer_session(json!({"semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1"}}));
+    let _run = session.rpc.begin_prompt("work".into()).await.unwrap();
+    assert_eq!(read_json(&mut commands).await["type"], "prompt");
+    assert!(session.steer(&text("hi")).await.unwrap_err().contains("active-only steering"));
     nothing_sent(&mut commands).await;
+}
+
+#[tokio::test]
+async fn steer_returns_a_late_rejection_from_the_native_host() {
+    let (session, mut commands) = steer_session(streaming_ready());
+    let _run = session.rpc.begin_prompt("work".into()).await.unwrap();
+    read_json(&mut commands).await;
+    let blocks = text("late");
+    let mut steer = Box::pin(session.steer(&blocks));
+    let command = tokio::select! {
+        command = read_json(&mut commands) => command,
+        result = &mut steer => panic!("steer replied before host acknowledgement: {result:?}"),
+    };
+    session.events.as_ref().unwrap().send(json!({
+        "type":"response","id":command["id"],"success":false,"error":"no active run to steer"
+    })).unwrap();
+    assert!(steer.await.unwrap_err().contains("no active run to steer"));
 }

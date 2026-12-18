@@ -8,12 +8,12 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 #[tokio::test]
 async fn steer_request_is_routed_by_session_id() {
     let (stdin, commands) = tokio::io::duplex(8192);
-    let (host, _events) = HostSession::test_connection_with_ready(
+    let (host, events) = HostSession::test_connection_with_ready(
         stdin,
         64,
-        json!({"type":"ready","protocol":"rpi","supportedCommands":[],"semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1"}}),
+        json!({"type":"ready","protocol":"rpi","supportedCommands":[],"semantics":{"executionLifecycle":"correlated-v1","promptStreamingBehavior":"v1","promptRequireActive":"v1"}}),
     );
-    let session = Session::attach_for_test(host).await.unwrap();
+    let session = Session::attach_for_test(host.clone()).await.unwrap();
     let sessions = Arc::new(Mutex::new(HashMap::from([("known".to_string(), session)])));
     let (input, mut requests_in) = tokio::sync::mpsc::unbounded_channel::<String>();
     let (output, peer) = tokio::io::duplex(65536);
@@ -62,6 +62,27 @@ async fn steer_request_is_routed_by_session_id() {
                 .await
                 .is_err()
         );
+        let _run = host.begin_prompt("in flight".into()).await.unwrap();
+        let started: Value =
+            serde_json::from_str(&native.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(started["message"], "in flight");
+        input.send(json!({"jsonrpc":"2.0","id":4,"method":"_rpi/steer","params":{"sessionId":"known","prompt":prompt}}).to_string()).unwrap();
+        let queued: Value =
+            serde_json::from_str(&native.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(queued["requireActive"], true);
+        // The dispatcher must still answer another request while the native
+        // receipt is pending, including one it rejects before reaching a host.
+        let other = ask(5, json!({"sessionId":"other","prompt":prompt})).await;
+        assert_eq!(other["id"], 5);
+        events.send(json!({"type":"response","id":queued["id"],"success":false,"error":"no active run to steer"})).unwrap();
+        let rejected: Value =
+            serde_json::from_str(&frames.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(rejected["id"], 4);
+        assert_eq!(rejected["error"]["code"], -32603);
+        assert!(rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no active run to steer"));
         stop_tx.send_replace(true);
     };
     let (exit, ()) = tokio::time::timeout(Duration::from_secs(8), async {

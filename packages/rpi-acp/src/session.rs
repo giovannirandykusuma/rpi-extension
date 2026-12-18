@@ -348,25 +348,37 @@ impl Session {
         self.rpc.abort_run().await
     }
 
-    /// Inject a message into the prompt turn that is running (`_rpi/steer`): rpi's steer lane delivers it
-    /// at the turn's next step, and the turn ends once. Refused when no turn is running, so the client can
-    /// send an ordinary prompt instead. `requireActive` makes rpi refuse it too if the turn ended in the
-    /// meantime, rather than start a new run from the message.
+    /// Request steering only from a host that enforces active-only prompts.
     pub(crate) async fn steer(&self, blocks: &[ContentBlock]) -> Result<(), String> {
-        if blocks
+        if !blocks
             .iter()
-            .any(|block| matches!(block, ContentBlock::Image { .. }))
+            .all(|block| matches!(block, ContentBlock::Text { .. }))
             || compact_instructions(blocks).is_some()
         {
             return Err("only plain text can steer a running turn".into());
         }
         let message = prompt_text(blocks);
-        if message.is_empty() {
+        if message.trim().is_empty() {
             return Err("steer message is empty".into());
         }
-        self.rpc
-            .notify(json!({"type":"prompt","message":message,"streamingBehavior":"steer","requireActive":true}))
-            .await
+        if self.rpc.ready()["semantics"]["promptRequireActive"] != "v1" {
+            return Err("native host does not support active-only steering".into());
+        }
+        let receipt = self
+            .rpc
+            .command(
+                "prompt",
+                json!({"message":message,"streamingBehavior":"steer","requireActive":true}),
+                std::time::Duration::from_secs(2),
+            )
+            .await?;
+        if receipt["accepted"] != true
+            || receipt["disposition"] != "queued"
+            || receipt["queue"] != "steer"
+        {
+            return Err("native host did not acknowledge a queued steer".into());
+        }
+        Ok(())
     }
 
     /// Called under the native run lease when a prompt is acknowledged. Keep

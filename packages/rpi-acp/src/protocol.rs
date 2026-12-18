@@ -1861,12 +1861,23 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let session = sessions.lock().await.get(session_id).cloned();
-                match session {
-                    Some(session) => match session.steer(&prompt).await {
-                        Ok(()) => writer.respond(&id, json!({})).await,
-                        Err(error) => writer.respond_error(&id, -32603, &error).await,
-                    },
-                    None => writer.respond_error(&id, -32602, "unknown sessionId").await,
+                let Some(session) = session else {
+                    writer.respond_error(&id, -32602, "unknown sessionId").await;
+                    continue;
+                };
+                if !query_tasks.try_start(request_key(&id), session_id.to_owned(), {
+                    let writer = writer.clone();
+                    let id = id.clone();
+                    async move {
+                        match session.steer(&prompt).await {
+                            Ok(()) => writer.respond(&id, json!({})).await,
+                            Err(error) => writer.respond_error(&id, -32603, &error).await,
+                        }
+                    }
+                }) {
+                    writer
+                        .respond_error(&id, -32001, "native request task limit exceeded")
+                        .await;
                 }
             }
             (id, "session/cancel") => {
