@@ -19,7 +19,7 @@ fn rewritten_final_text_is_sent_as_a_marked_correction_not_an_error() {
     // message_end is provisional: it neither fails nor marks.
     assert!(projection.event(&end_frame(saved)).unwrap().is_empty());
     let update = projection.complete(saved).unwrap().unwrap();
-    assert_eq!(update["text"], format!("{FINAL_CORRECTION_MARKER}{saved}"));
+    assert_eq!(update, json!({"kind":"text","text":saved,"replaceText":true}));
     assert_eq!(projection.text, saved);
     assert!(projection.complete(saved).unwrap().is_none());
 }
@@ -34,7 +34,7 @@ fn shorter_final_text_is_delivered_but_a_delayed_partial_snapshot_is_not() {
     assert_eq!(projection.text, "APPROVED if you change the API.");
     assert!(projection.event(&end_frame("APPROVED")).unwrap().is_empty());
     let update = projection.complete("APPROVED").unwrap().unwrap();
-    assert_eq!(update["text"], format!("{FINAL_CORRECTION_MARKER}APPROVED"));
+    assert_eq!(update, json!({"kind":"text","text":"APPROVED","replaceText":true}));
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn rewritten_final_message_after_a_tool_preamble_gets_the_marker_once() {
     stream(&mut projection, "Verdict: ok!");
     assert!(projection.event(&end_frame("Verdict: ok")).unwrap().is_empty());
     let update = projection.complete("Verdict: ok").unwrap().unwrap();
-    assert_eq!(update["text"], format!("{FINAL_CORRECTION_MARKER}Verdict: ok"));
+    assert_eq!(update, json!({"kind":"text","text":"Verdict: ok","replaceText":true}));
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn rewritten_message_end_is_the_final_reply_when_settlement_has_no_final_text() 
     stream(&mut projection, "前半段🌊");
     assert!(projection.event(&end_frame("Saved verdict")).unwrap().is_empty());
     let update = projection.settle(None, true).unwrap().unwrap();
-    assert_eq!(update["text"], format!("{FINAL_CORRECTION_MARKER}Saved verdict"));
+    assert_eq!(update, json!({"kind":"text","text":"Saved verdict","replaceText":true}));
     assert_eq!(projection.text, "Saved verdict");
     assert!(projection.settle(None, true).unwrap().is_none());
 }
@@ -172,7 +172,7 @@ fn prompt_and_autonomous_runs_deliver_the_pending_rewrite_once() {
     let settled = run.observe(&json!({"type":"agent_settled","outcome":"completed"}), false);
     assert_eq!(
         settled.deltas,
-        vec![json!({"kind":"text","text":format!("{FINAL_CORRECTION_MARKER}Saved verdict")})]
+        vec![json!({"kind":"text","text":"Saved verdict","replaceText":true})]
     );
     assert_eq!(settled.outcome, Some(Ok(RunOutcome::Completed)));
 
@@ -191,7 +191,7 @@ fn prompt_and_autonomous_runs_deliver_the_pending_rewrite_once() {
     let settled = tracker.observe(&scope(json!({"type":"agent_settled","outcome":"completed"})));
     assert_eq!(
         settled.deltas,
-        vec![json!({"kind":"text","text":format!("{FINAL_CORRECTION_MARKER}Saved verdict")})]
+        vec![json!({"kind":"text","text":"Saved verdict","replaceText":true})]
     );
     assert_eq!(settled.outcome, Some(Ok(RunOutcome::Completed)));
 }
@@ -244,7 +244,7 @@ fn a_stale_same_message_update_after_message_end_keeps_the_fallback() {
         "message":{"role":"assistant","content":[{"type":"text","text":"前半"}]}});
     assert!(projection.event(&id(stale)).unwrap().is_empty());
     let update = projection.settle(None, true).unwrap().unwrap();
-    assert_eq!(update["text"], format!("{FINAL_CORRECTION_MARKER}Saved verdict"));
+    assert_eq!(update, json!({"kind":"text","text":"Saved verdict","replaceText":true}));
     assert!(projection.settle(None, true).unwrap().is_none());
 }
 
@@ -261,5 +261,14 @@ fn a_later_message_end_without_message_start_replaces_the_fallback() {
     stream(&mut projection, "Draft");
     assert!(projection.event(&end_frame("Saved one")).unwrap().is_empty());
     assert!(projection.event(&native_end("tooluse", "Draft", true)).unwrap().is_empty());
+    assert!(projection.settle(None, true).unwrap().is_none());
+}
+
+#[test]
+fn tool_execution_invalidates_an_earlier_rewritten_snapshot() {
+    let mut projection = MessageProjection::default();
+    stream(&mut projection, "Draft one");
+    projection.event(&end_frame("Saved one")).unwrap();
+    projection.event(&json!({"type":"tool_execution_start"})).unwrap();
     assert!(projection.settle(None, true).unwrap().is_none());
 }

@@ -201,6 +201,10 @@ impl MessageProjection {
     pub fn event(&mut self, event: &Value) -> Result<Vec<Value>, String> {
         let kind = event["type"].as_str().unwrap_or("");
         let message = &event["message"];
+        if kind == "tool_execution_start" {
+            // Without finalText, a subsequent tool round invalidates the fallback.
+            self.pending_final = None;
+        }
         if matches!(kind, "message_start" | "message_update" | "message_end")
             && (message["role"] == "assistant" || kind == "message_update")
         {
@@ -241,7 +245,7 @@ impl MessageProjection {
                         {
                             self.pending_final = Some(snapshot.clone());
                         }
-                        if let Some(update) = append_snapshot(sent, &snapshot, variant, false)? {
+                        if let Some(update) = append_snapshot(sent, &snapshot, variant, false) {
                             if kind == "message_end" {
                                 self.repaired += update["text"].as_str().unwrap_or("").len();
                             }
@@ -302,7 +306,7 @@ impl MessageProjection {
             return Err("rpi finalText has no validated assistant messageId".into());
         }
         self.pending_final = None;
-        let update = append_snapshot(&mut self.text, final_text, "text", true)?;
+        let update = append_snapshot(&mut self.text, final_text, "text", true);
         if let Some(update) = &update {
             self.repaired += update["text"].as_str().unwrap_or("").len();
         }
@@ -417,8 +421,8 @@ mod tests {
         assert_eq!(compact.stop_reason.as_deref(), Some("stop"));
         assert!(compact.complete("Hello world! Saved.").unwrap().is_none());
         assert_eq!(
-            compact.complete("different final text").unwrap().unwrap()["text"],
-            format!("{FINAL_CORRECTION_MARKER}different final text")
+            compact.complete("different final text").unwrap().unwrap(),
+            json!({"kind":"text","text":"different final text","replaceText":true})
         );
     }
 
@@ -498,11 +502,6 @@ mod tests {
     }
 }
 
-/// Marks a final reply that does not continue the text already streamed. ACP chunks only
-/// append, so the saved reply follows the streamed text under this heading (floorit#41).
-pub const FINAL_CORRECTION_MARKER: &str =
-    "\n\n---\nFinal reply (replaces the streamed text above):\n\n";
-
 /// `authoritative` is true only for the turn's final reply (see `settle`). A message snapshot,
 /// even a `message_end`, is provisional: rpi emits it before running that message's tools.
 fn append_snapshot(
@@ -510,24 +509,22 @@ fn append_snapshot(
     complete: &str,
     variant: &str,
     authoritative: bool,
-) -> Result<Option<Value>, String> {
+) -> Option<Value> {
     if let Some(suffix) = complete.strip_prefix(sent.as_str()) {
         if suffix.is_empty() {
-            return Ok(None);
+            return None;
         }
         let update = json!({"kind":variant,"text":suffix});
         *sent = complete.to_owned();
-        return Ok(Some(update));
+        return Some(update);
     }
     // A delayed partial snapshot must not replace or duplicate newer text, and a
     // provisional rewrite waits for the turn's final text.
     if !authoritative || complete.is_empty() {
-        return Ok(None);
+        return None;
     }
     // The saved final reply does not continue what was streamed (a Responses item can
-    // finish with different or shorter text than its deltas): send it whole, marked.
+    // finish with different or shorter text than its deltas).
     *sent = complete.to_owned();
-    Ok(Some(
-        json!({"kind":variant,"text":format!("{FINAL_CORRECTION_MARKER}{complete}")}),
-    ))
+    Some(json!({"kind":variant,"text":complete,"replaceText":true}))
 }

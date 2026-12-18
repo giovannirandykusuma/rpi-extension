@@ -318,8 +318,8 @@ mod tests {
             false,
         );
         assert_eq!(
-            settled.deltas[0]["text"],
-            format!("{}different", crate::message::FINAL_CORRECTION_MARKER)
+            settled.deltas[0],
+            json!({"kind":"text","text":"different","replaceText":true})
         );
         assert_eq!(settled.outcome, Some(Ok(RunOutcome::Completed)));
     }

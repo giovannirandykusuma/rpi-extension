@@ -725,13 +725,26 @@ impl StreamText {
         Ok(self.0.complete(text)?.map(text_update))
     }
 }
-pub(crate) fn text_update(delta: Value) -> Value {
+// ACP chunks append. Put the new text below a visible marker when the
+// authoritative text rewrites the streamed draft.
+const FINAL_CORRECTION_MARKER: &str =
+    "\n\n---\nFinal reply (replaces the streamed text above):\n\n";
+
+pub(crate) fn text_update(mut delta: Value) -> Value {
     let kind = if delta["kind"] == "thinking" {
         "agent_thought_chunk"
     } else {
         "agent_message_chunk"
     };
-    let mut update = json!({"sessionUpdate":kind,"content":{"type":"text","text":delta["text"]}});
+    let text = if delta["replaceText"] == true {
+        json!(format!(
+            "{FINAL_CORRECTION_MARKER}{}",
+            delta["text"].as_str().unwrap_or_default()
+        ))
+    } else {
+        delta["text"].take()
+    };
+    let mut update = json!({"sessionUpdate":kind,"content":{"type":"text","text":text}});
     if let Some(id) = delta.get("messageId").and_then(Value::as_str) {
         update["messageId"] = json!(id);
     }
@@ -1939,7 +1952,7 @@ mod tests {
             "content":[{"type":"text","text":"Saved verdict"}]}});
         let (text, stop) = prompt_without_final_text("前半段🌊", end, None).await;
         assert_eq!(stop, "end_turn");
-        let marker = rpi_extcore::message::FINAL_CORRECTION_MARKER;
+        let marker = super::FINAL_CORRECTION_MARKER;
         assert_eq!(text, format!("前半段🌊{marker}Saved verdict"));
         // A delayed update of the same message does not drop it.
         let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
@@ -2120,10 +2133,7 @@ mod tests {
         // A rewritten final reply is sent whole, marked, not failed (floorit#41).
         assert_eq!(
             stream.complete("不同的答案").unwrap().unwrap()["content"]["text"],
-            format!(
-                "{}不同的答案",
-                rpi_extcore::message::FINAL_CORRECTION_MARKER
-            )
+            format!("{}不同的答案", super::FINAL_CORRECTION_MARKER)
         );
     }
 
